@@ -7,6 +7,12 @@ export interface SatellitePosition {
   altitude: number;
   velocity: number;
   timestamp: number;
+  // Add orbital elements for proper scaling
+  inclination: number; // degrees
+  eccentricity: number;
+  meanAnomaly: number; // degrees
+  argumentOfPerigee: number; // degrees
+  rightAscensionOfAscendingNode: number; // degrees
 }
 
 export interface SatelliteInfo {
@@ -17,70 +23,51 @@ export interface SatelliteInfo {
   period: string;
   inclination: string;
   color: string;
+  // Add numerical values for calculations
+  altitudeKm: number;
+  inclinationDeg: number;
+  periodMinutes: number;
+  beamWidth: number; // degrees - antenna beam width
+  transmitPower: number; // watts
 }
 
-// Real satellite data (using NORAD IDs for well-known satellites)
+// Physical constants
+export const EARTH_RADIUS_KM = 6371;
+export const EARTH_MU = 3.986004418e14; // Standard gravitational parameter (m³/s²)
+export const SCALE_FACTOR = 0.0001; // Scale factor for visualization
+
+// Enhanced satellite database with proper orbital parameters - Starlink only
 export const SATELLITE_DATABASE: Record<string, SatelliteInfo> = {
-  "25544": {
-    // ISS
-    id: "25544",
-    name: "International Space Station",
-    altitude: "408 km",
-    speed: "7.66 km/s",
-    period: "92.68 minutes",
-    inclination: "51.64°",
-    color: "#ff6b6b",
-  },
-  "20580": {
-    // Hubble
-    id: "20580",
-    name: "Hubble Space Telescope",
-    altitude: "547 km",
-    speed: "7.5 km/s",
-    period: "95.4 minutes",
-    inclination: "28.47°",
-    color: "#4ecdc4",
-  },
-  "25933": {
-    // GPS IIF-12
-    id: "25933",
-    name: "GPS IIF-12",
-    altitude: "20,200 km",
-    speed: "3.87 km/s",
-    period: "12 hours",
-    inclination: "55°",
-    color: "#45b7d1",
-  },
-  "25544": {
-    // Tiangong-1
-    id: "37820",
-    name: "Tiangong-1",
-    altitude: "350 km",
-    speed: "7.7 km/s",
-    period: "91.5 minutes",
-    inclination: "42.8°",
-    color: "#f39c12",
-  },
-  "43013": {
-    // Starlink
-    id: "43013",
-    name: "Starlink-1007",
-    altitude: "550 km",
-    speed: "7.5 km/s",
-    period: "95.6 minutes",
+  "56413": {
+    id: "56413",
+    name: "STARLINK-6258",
+    altitude: "575 km",
+    altitudeKm: 575,
+    speed: "27,263 km/h",
+    period: "96.2 minutes",
+    periodMinutes: 96.2,
     inclination: "53°",
-    color: "#9b59b6",
+    inclinationDeg: 53,
+    color: "#e74c3c",
+    beamWidth: 45, // Starlink typical beam width
+    transmitPower: 250,
   },
 };
 
-// Convert lat/lng/alt to 3D position
+// Enhanced position calculation with proper orbital mechanics
 export function latLngAltToPosition(
   lat: number,
   lng: number,
   alt: number
 ): [number, number, number] {
-  const earthRadius = 1; // Normalized Earth radius
-  const totalRadius = earthRadius + alt / 6371; // Convert km to normalized units
+  const earthRadius = 1; // Normalized Earth radius for visualization
+  // Use logarithmic scaling for very high altitudes to keep them visible
+  const scaledAltitude =
+    alt > 2000
+      ? Math.log(alt / 2000) * 0.5 + 2000 / EARTH_RADIUS_KM
+      : alt / EARTH_RADIUS_KM;
+
+  const totalRadius = earthRadius + scaledAltitude;
 
   // Convert to radians
   const latRad = (lat * Math.PI) / 180;
@@ -94,61 +81,114 @@ export function latLngAltToPosition(
   return [x, y, z];
 }
 
-// Simulate real-time satellite positions (in a real app, you'd fetch from an API)
-export function getSatellitePositions(): SatellitePosition[] {
-  const now = Date.now();
+// Calculate realistic coverage radius based on satellite altitude and beam width
+export function calculateCoverageRadius(
+  altitudeKm: number,
+  beamWidthDegrees: number
+): number {
+  // Calculate the radius of coverage on Earth's surface
+  const beamWidthRad = (beamWidthDegrees * Math.PI) / 180;
+  const elevationAngle = Math.PI / 6; // 30 degrees minimum elevation for good signal
+
+  // Calculate the ground range using spherical trigonometry
+  const earthRadius = EARTH_RADIUS_KM;
+  const satelliteHeight = altitudeKm;
+
+  // Calculate maximum ground range
+  const gamma = Math.acos(
+    (earthRadius * Math.cos(elevationAngle)) / (earthRadius + satelliteHeight)
+  );
+  const groundRange = earthRadius * gamma;
+
+  // Apply beam width constraint
+  const beamConstrainedRange = Math.min(
+    groundRange,
+    satelliteHeight * Math.tan(beamWidthRad / 2)
+  );
+
+  // Convert to normalized units for visualization
+  return beamConstrainedRange / EARTH_RADIUS_KM;
+}
+
+// Enhanced orbital position calculation with proper Kepler elements
+export function calculateOrbitalPosition(
+  satelliteId: string,
+  timeOffsetMs: number = 0
+): SatellitePosition | null {
+  const info = SATELLITE_DATABASE[satelliteId];
+  if (!info) return null;
+
+  const currentTime = Date.now() + timeOffsetMs;
+  const periodMs = info.periodMinutes * 60 * 1000;
+
+  // Calculate mean motion (radians per millisecond)
+  const meanMotion = (2 * Math.PI) / periodMs;
+
+  // Calculate current mean anomaly
+  const meanAnomaly = (meanMotion * currentTime) % (2 * Math.PI);
+
+  // For circular orbits, true anomaly ≈ mean anomaly
+  const trueAnomaly = meanAnomaly;
+
+  // Calculate orbital radius (assuming circular orbit)
+  const orbitalRadius = EARTH_RADIUS_KM + info.altitudeKm;
+
+  // Calculate position in orbital plane
+  const x_orbital = orbitalRadius * Math.cos(trueAnomaly);
+  const y_orbital = orbitalRadius * Math.sin(trueAnomaly);
+
+  // Apply inclination and rotation to get Earth-fixed coordinates
+  const inclinationRad = (info.inclinationDeg * Math.PI) / 180;
+  const raan = (currentTime / periodMs) * 2 * Math.PI; // Simplified RAAN progression
+
+  // Transform to Earth-fixed coordinates
+  const x_earth =
+    x_orbital * Math.cos(raan) -
+    y_orbital * Math.sin(raan) * Math.cos(inclinationRad);
+  const y_earth = y_orbital * Math.sin(inclinationRad);
+  const z_earth =
+    x_orbital * Math.sin(raan) +
+    y_orbital * Math.cos(raan) * Math.cos(inclinationRad);
+
+  // Convert to lat/lng
+  const latitude = (Math.asin(y_earth / orbitalRadius) * 180) / Math.PI;
+  const longitude = (Math.atan2(z_earth, x_earth) * 180) / Math.PI;
+
+  return {
+    id: satelliteId,
+    name: info.name,
+    latitude,
+    longitude,
+    altitude: info.altitudeKm,
+    velocity: calculateOrbitalVelocity(info.altitudeKm),
+    timestamp: currentTime,
+    inclination: info.inclinationDeg,
+    eccentricity: 0, // Assuming circular orbits
+    meanAnomaly: (meanAnomaly * 180) / Math.PI,
+    argumentOfPerigee: 0,
+    rightAscensionOfAscendingNode: (raan * 180) / Math.PI,
+  };
+}
+
+// Calculate orbital velocity from altitude
+export function calculateOrbitalVelocity(altitudeKm: number): number {
+  const r = (EARTH_RADIUS_KM + altitudeKm) * 1000; // Convert to meters
+  return Math.sqrt(EARTH_MU / r) / 1000; // Convert back to km/s
+}
+
+// Enhanced satellite positions with proper orbital mechanics
+export function getSatellitePositions(
+  timeMultiplier: number = 1
+): SatellitePosition[] {
   const satellites: SatellitePosition[] = [];
+  const timeOffset = 0; // Could be used for time travel simulation
 
-  // ISS - Low Earth Orbit
-  const issTime = now / 1000 / 92.68; // 92.68 minute period
-  const issLng = (issTime * 360) % 360;
-  satellites.push({
-    id: "25544",
-    name: "ISS",
-    latitude: 51.6 * Math.sin(issTime * 0.1), // Varies between ±51.6°
-    longitude: issLng,
-    altitude: 408,
-    velocity: 7.66,
-    timestamp: now,
-  });
-
-  // Hubble - Similar orbit to ISS
-  const hubbleTime = now / 1000 / 95.4;
-  const hubbleLng = (hubbleTime * 360) % 360;
-  satellites.push({
-    id: "20580",
-    name: "Hubble",
-    latitude: 28.5 * Math.sin(hubbleTime * 0.1),
-    longitude: hubbleLng,
-    altitude: 547,
-    velocity: 7.5,
-    timestamp: now,
-  });
-
-  // GPS - Geostationary-like orbit
-  const gpsTime = now / 1000 / (12 * 3600); // 12 hour period
-  const gpsLng = (gpsTime * 360) % 360;
-  satellites.push({
-    id: "25933",
-    name: "GPS",
-    latitude: 55 * Math.sin(gpsTime * 0.1),
-    longitude: gpsLng,
-    altitude: 20200,
-    velocity: 3.87,
-    timestamp: now,
-  });
-
-  // Starlink - Low Earth Orbit
-  const starlinkTime = now / 1000 / 95.6;
-  const starlinkLng = (starlinkTime * 360) % 360;
-  satellites.push({
-    id: "43013",
-    name: "Starlink",
-    latitude: 53 * Math.sin(starlinkTime * 0.1),
-    longitude: starlinkLng,
-    altitude: 550,
-    velocity: 7.5,
-    timestamp: now,
+  // Calculate positions for all satellites in database
+  Object.keys(SATELLITE_DATABASE).forEach((id) => {
+    const position = calculateOrbitalPosition(id, timeOffset * timeMultiplier);
+    if (position) {
+      satellites.push(position);
+    }
   });
 
   return satellites;
@@ -159,11 +199,44 @@ export function getSatelliteInfo(id: string): SatelliteInfo | undefined {
   return SATELLITE_DATABASE[id];
 }
 
-// Calculate orbital period from altitude (simplified)
+// Calculate orbital period from altitude using Kepler's third law
 export function calculateOrbitalPeriod(altitudeKm: number): number {
-  const earthRadius = 6371; // km
-  const totalRadius = earthRadius + altitudeKm;
-  const period =
-    2 * Math.PI * Math.sqrt(Math.pow(totalRadius, 3) / 3.986004418e14); // seconds
+  const totalRadius = (EARTH_RADIUS_KM + altitudeKm) * 1000; // Convert to meters
+  const period = 2 * Math.PI * Math.sqrt(Math.pow(totalRadius, 3) / EARTH_MU); // seconds
   return period / 60; // minutes
+}
+
+// Calculate satellite footprint (coverage area) parameters
+export function calculateSatelliteFootprint(
+  altitudeKm: number,
+  beamWidthDegrees: number
+) {
+  const coverageRadius = calculateCoverageRadius(altitudeKm, beamWidthDegrees);
+  const coverageAreaKm2 =
+    Math.PI * Math.pow(coverageRadius * EARTH_RADIUS_KM, 2);
+
+  return {
+    radiusKm: coverageRadius * EARTH_RADIUS_KM,
+    radiusNormalized: coverageRadius,
+    areaKm2: coverageAreaKm2,
+    hexagonSideLength: coverageRadius * 0.8, // Approximate hexagon inscribed in circle
+  };
+}
+
+// Calculate line-of-sight distance between satellite and ground point
+export function calculateLineOfSight(
+  satLat: number,
+  satLng: number,
+  satAlt: number,
+  groundLat: number,
+  groundLng: number
+): number {
+  const satPos = latLngAltToPosition(satLat, satLng, satAlt);
+  const groundPos = latLngAltToPosition(groundLat, groundLng, 0);
+
+  const dx = satPos[0] - groundPos[0];
+  const dy = satPos[1] - groundPos[1];
+  const dz = satPos[2] - groundPos[2];
+
+  return Math.sqrt(dx * dx + dy * dy + dz * dz) * EARTH_RADIUS_KM;
 }

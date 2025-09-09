@@ -8,14 +8,16 @@ import {
   getSatellitePositions, 
   getSatelliteInfo, 
   latLngAltToPosition,
+  calculateSatelliteFootprint,
+  calculateCoverageRadius,
   type SatellitePosition,
   type SatelliteInfo 
 } from '../lib/satelliteData';
 import TimeControls from '../components/TimeControls';
 import ViewControls from '../components/ViewControls';
 
-// Earth component with realistic texture and rotation
-function Earth({ rotationSpeed = 0.005 }: { rotationSpeed?: number }) {
+// Earth component with realistic texture
+function Earth() {
   const earthRef = useRef<THREE.Mesh>(null);
   
   // Load the Earth texture with error handling
@@ -32,18 +34,6 @@ function Earth({ rotationSpeed = 0.005 }: { rotationSpeed?: number }) {
       earthTexture.anisotropy = 16; // High quality filtering
     }
   }, [earthTexture]);
-  
-  useEffect(() => {
-    if (earthRef.current) {
-      // Rotate Earth continuously
-      const interval = setInterval(() => {
-        if (earthRef.current) {
-          earthRef.current.rotation.y += rotationSpeed;
-        }
-      }, 16);
-      return () => clearInterval(interval);
-    }
-  }, [rotationSpeed]);
 
   return (
     <mesh ref={earthRef}>
@@ -84,7 +74,7 @@ function Satellite({
   return (
     <group ref={satelliteRef} position={position} onClick={onClick}>
       <mesh>
-        <boxGeometry args={[0.02, 0.02, 0.02]} />
+        <sphereGeometry args={[0.02, 16, 16]} />
         <meshBasicMaterial color={isSelected ? "#ffff00" : color} />
       </mesh>
       {/* Glow effect for selected satellite */}
@@ -109,24 +99,161 @@ function Satellite({
   );
 }
 
-// Orbit path component
-function OrbitPath({ radius, color = "#ffffff" }: { radius: number, color?: string }) {
+// Enhanced orbit path component with proper scaling
+function OrbitPath({ 
+  satelliteId, 
+  color = "#ffffff",
+  altitude 
+}: { 
+  satelliteId: string;
+  color?: string;
+  altitude: number;
+}) {
   const points = [];
-  for (let i = 0; i <= 64; i++) {
-    const angle = (i / 64) * Math.PI * 2;
-    points.push(new THREE.Vector3(
-      Math.cos(angle) * radius,
-      0,
-      Math.sin(angle) * radius
-    ));
+  const info = getSatelliteInfo(satelliteId);
+  if (!info) return null;
+  
+  // Calculate proper orbital radius with scaling
+  const earthRadius = 1;
+  const scaledAltitude = altitude > 2000 ? 
+    Math.log(altitude / 2000) * 0.5 + (2000 / 6371) : 
+    altitude / 6371;
+  const orbitalRadius = earthRadius + scaledAltitude;
+  
+  // Create orbit path with inclination
+  const inclinationRad = (info.inclinationDeg * Math.PI) / 180;
+  
+  for (let i = 0; i <= 128; i++) {
+    const angle = (i / 128) * Math.PI * 2;
+    const x = Math.cos(angle) * orbitalRadius;
+    const y = Math.sin(angle) * orbitalRadius * Math.sin(inclinationRad);
+    const z = Math.sin(angle) * orbitalRadius * Math.cos(inclinationRad);
+    
+    points.push(new THREE.Vector3(x, y, z));
   }
   
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
   
   return (
     <lineSegments geometry={geometry}>
-      <lineBasicMaterial color={color} transparent opacity={0.3} />
+      <lineBasicMaterial color={color} transparent opacity={0.4} />
     </lineSegments>
+  );
+}
+
+// Enhanced beam projection with realistic hexagonal coverage scaling
+function BeamProjection({ 
+  satellitePosition, 
+  satelliteId,
+  color = "#ff6b6b"
+}: { 
+  satellitePosition: [number, number, number], 
+  satelliteId: string;
+  color?: string;
+}) {
+  const info = getSatelliteInfo(satelliteId);
+  if (!info) return null;
+  
+  // Calculate realistic coverage parameters
+  const footprint = calculateSatelliteFootprint(info.altitudeKm, info.beamWidth);
+  const coverageRadius = footprint.radiusNormalized;
+  
+  // Calculate the center point of the beam projection on Earth surface
+  const [satX, satY, satZ] = satellitePosition;
+  const satVector = new THREE.Vector3(satX, satY, satZ);
+  
+  // Project satellite position to Earth surface (radius = 1)
+  const direction = satVector.clone().normalize();
+  const earthSurfacePoint = direction.clone().multiplyScalar(1);
+  
+  // Create properly scaled hexagon on the Earth surface
+  const hexagonPoints: THREE.Vector3[] = [];
+  const hexVertices = 6;
+  
+  // Create a local coordinate system at the beam center
+  const up = earthSurfacePoint.clone().normalize();
+  let right = new THREE.Vector3(1, 0, 0);
+  if (Math.abs(up.dot(right)) > 0.9) {
+    right = new THREE.Vector3(0, 1, 0);
+  }
+  const forward = right.clone().cross(up).normalize();
+  right.copy(up.clone().cross(forward).normalize());
+  
+  // Generate hexagon vertices with proper scaling
+  for (let i = 0; i < hexVertices; i++) {
+    const angle = (i / hexVertices) * Math.PI * 2;
+    const localPoint = new THREE.Vector3(
+      Math.cos(angle) * coverageRadius,
+      0,
+      Math.sin(angle) * coverageRadius
+    );
+    
+    // Transform to world coordinates
+    const worldPoint = earthSurfacePoint.clone()
+      .add(right.clone().multiplyScalar(localPoint.x))
+      .add(forward.clone().multiplyScalar(localPoint.z));
+    
+    // Project back to Earth surface to maintain spherical geometry
+    const normalizedPoint = worldPoint.normalize();
+    hexagonPoints.push(normalizedPoint);
+  }
+  
+  // Create geometry for the hexagon
+  const geometry = new THREE.BufferGeometry();
+  const vertices = [];
+  
+  // Add center point
+  vertices.push(earthSurfacePoint.x, earthSurfacePoint.y, earthSurfacePoint.z);
+  
+  // Add hexagon vertices
+  hexagonPoints.forEach(point => {
+    vertices.push(point.x, point.y, point.z);
+  });
+  
+  // Create faces (triangles from center to each edge)
+  const indices = [];
+  for (let i = 0; i < hexVertices; i++) {
+    const next = (i + 1) % hexVertices;
+    indices.push(0, i + 1, next + 1);
+  }
+  
+  geometry.setIndex(indices);
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.computeVertexNormals();
+  
+  return (
+    <group>
+      {/* Main hexagon coverage area */}
+      <mesh geometry={geometry}>
+        <meshBasicMaterial 
+          color={color} 
+          transparent 
+          opacity={0.4}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      {/* Hexagon outline for better visibility */}
+      <lineSegments>
+        <bufferGeometry>
+          <bufferAttribute
+            attach="attributes-position"
+            args={[
+              new Float32Array(
+                hexagonPoints.flatMap((point: THREE.Vector3, i: number) => {
+                  const nextPoint = hexagonPoints[(i + 1) % hexVertices];
+                  return [
+                    point.x, point.y, point.z,
+                    nextPoint.x, nextPoint.y, nextPoint.z
+                  ];
+                })
+              ),
+              3
+            ]}
+          />
+        </bufferGeometry>
+        <lineBasicMaterial color={color} transparent opacity={0.8} />
+      </lineSegments>
+    </group>
   );
 }
 
@@ -139,7 +266,7 @@ function Scene({
   currentView,
   showOrbits,
   showLabels,
-  earthRotationSpeed
+  showBeams
 }: { 
   selectedSatellite: string | null,
   onSatelliteSelect: (id: string) => void,
@@ -148,18 +275,19 @@ function Scene({
   currentView: string,
   showOrbits: boolean,
   showLabels: boolean,
-  earthRotationSpeed: number
+  showBeams: boolean
 }) {
   const [satellitePositions, setSatellitePositions] = useState<SatellitePosition[]>([]);
   const [simulatedTime, setSimulatedTime] = useState(Date.now());
 
   useEffect(() => {
-    // Update satellite positions based on time multiplier
+    // Update satellite positions with proper time scaling
     const updatePositions = () => {
       if (isPlaying) {
         setSimulatedTime(prev => prev + (1000 * timeMultiplier));
       }
-      const positions = getSatellitePositions();
+      // Use enhanced position calculation with time multiplier
+      const positions = getSatellitePositions(timeMultiplier);
       setSatellitePositions(positions);
     };
 
@@ -183,7 +311,7 @@ function Scene({
       <pointLight position={[-5, -5, -5]} intensity={0.3} color="#4A90E2" />
       
       {/* Earth */}
-      <Earth rotationSpeed={earthRotationSpeed} />
+      <Earth />
       
       {/* Atmospheric glow effect */}
       <mesh>
@@ -196,16 +324,26 @@ function Scene({
         />
       </mesh>
       
-      {/* Satellites and their orbits */}
+      {/* Satellites with enhanced orbits and coverage */}
       {satellitePositions.map((sat) => {
         const position = latLngAltToPosition(sat.latitude, sat.longitude, sat.altitude);
         const info = getSatelliteInfo(sat.id);
-        const radius = Math.sqrt(position[0]**2 + position[2]**2);
         
         return (
           <group key={sat.id}>
             {showOrbits && (
-              <OrbitPath radius={radius} color={info?.color || '#ffffff'} />
+              <OrbitPath 
+                satelliteId={sat.id}
+                altitude={sat.altitude}
+                color={info?.color || '#ffffff'} 
+              />
+            )}
+            {showBeams && (
+              <BeamProjection 
+                satellitePosition={position}
+                satelliteId={sat.id}
+                color={info?.color || '#ff6b6b'}
+              />
             )}
             <Satellite 
               position={position}
@@ -224,15 +362,13 @@ function Scene({
   );
 }
 
-// Loading component
+// Loading component for Three.js scene
 function Loading() {
   return (
-    <div className="flex items-center justify-center h-screen">
-      <div className="text-white text-xl flex items-center gap-3">
-        <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-blue-400"></div>
-        Loading Earth texture and satellite data...
-      </div>
-    </div>
+    <mesh>
+      <sphereGeometry args={[0.1, 16, 16]} />
+      <meshBasicMaterial color="#4A90E2" />
+    </mesh>
   );
 }
 
@@ -347,7 +483,7 @@ export default function SatelliteTracker() {
   const [currentView, setCurrentView] = useState('earth');
   const [showOrbits, setShowOrbits] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
-  const [earthRotationSpeed, setEarthRotationSpeed] = useState(0.005);
+  const [showBeams, setShowBeams] = useState(true);
 
   const handleSatelliteSelect = (id: string) => {
     setSelectedSatellite(selectedSatellite === id ? null : id);
@@ -377,8 +513,8 @@ export default function SatelliteTracker() {
     setShowLabels(!showLabels);
   };
 
-  const handleEarthRotationChange = (speed: number) => {
-    setEarthRotationSpeed(speed);
+  const handleToggleBeams = () => {
+    setShowBeams(!showBeams);
   };
 
   return (
@@ -393,7 +529,7 @@ export default function SatelliteTracker() {
             currentView={currentView}
             showOrbits={showOrbits}
             showLabels={showLabels}
-            earthRotationSpeed={earthRotationSpeed}
+            showBeams={showBeams}
           />
           <OrbitControls 
             enablePan={true}
@@ -401,6 +537,7 @@ export default function SatelliteTracker() {
             enableRotate={true}
             minDistance={2}
             maxDistance={10}
+            target={[0, 0, 0]}
           />
         </Suspense>
       </Canvas>
@@ -420,8 +557,8 @@ export default function SatelliteTracker() {
         showOrbits={showOrbits}
         onToggleLabels={handleToggleLabels}
         showLabels={showLabels}
-        earthRotationSpeed={earthRotationSpeed}
-        onEarthRotationChange={handleEarthRotationChange}
+        onToggleBeams={handleToggleBeams}
+        showBeams={showBeams}
       />
       
       {/* Header */}

@@ -7,8 +7,8 @@ interface ViewControlsProps {
   showOrbits: boolean;
   onToggleLabels: () => void;
   showLabels: boolean;
-  earthRotationSpeed: number;
-  onEarthRotationChange: (speed: number) => void;
+  onToggleBeams: () => void;
+  showBeams: boolean;
 }
 
 export default function ViewControls({ 
@@ -18,15 +18,13 @@ export default function ViewControls({
   showOrbits,
   onToggleLabels,
   showLabels,
-  earthRotationSpeed,
-  onEarthRotationChange
+  onToggleBeams,
+  showBeams
 }: ViewControlsProps) {
   const viewOptions = [
     { id: 'earth', label: '🌍 Earth View', description: 'Focus on Earth' },
-    { id: 'iss', label: '🛰️ ISS View', description: 'Follow ISS' },
-    { id: 'hubble', label: '🔭 Hubble View', description: 'Follow Hubble' },
-    { id: 'gps', label: '📡 GPS View', description: 'Follow GPS' },
-    { id: 'overview', label: '🌌 Overview', description: 'Wide view of all satellites' },
+    { id: 'starlink', label: '🛰️ Starlink View', description: 'Follow Starlink-6258' },
+    { id: 'overview', label: '🌌 Overview', description: 'Wide view of satellite' },
   ];
 
   return (
@@ -55,7 +53,7 @@ export default function ViewControls({
       </div>
 
       {/* Toggle Options */}
-      <div className="flex gap-4 text-xs mb-3">
+      <div className="flex gap-4 text-xs flex-wrap">
         <label className="flex items-center gap-2 cursor-pointer hover:text-white transition-colors">
           <input
             type="checkbox"
@@ -75,30 +73,16 @@ export default function ViewControls({
           />
           <span>Show Labels</span>
         </label>
-      </div>
-
-      {/* Earth Rotation Control */}
-      <div className="text-xs">
-        <label className="flex items-center gap-2 mb-2">
-          <span className="text-green-400">🌍</span>
-          <span>Earth Rotation Speed:</span>
-          <span className="text-white font-mono">
-            {(earthRotationSpeed * 1000).toFixed(1)}x
-          </span>
+        
+        <label className="flex items-center gap-2 cursor-pointer hover:text-white transition-colors">
+          <input
+            type="checkbox"
+            checked={showBeams}
+            onChange={onToggleBeams}
+            className="rounded accent-blue-500"
+          />
+          <span>Show Beams</span>
         </label>
-        <input
-          type="range"
-          min="0"
-          max="0.02"
-          step="0.001"
-          value={earthRotationSpeed}
-          onChange={(e) => onEarthRotationChange(parseFloat(e.target.value))}
-          className="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer slider"
-        />
-        <div className="flex justify-between text-xs text-gray-400 mt-1">
-          <span>Slow</span>
-          <span>Fast</span>
-        </div>
       </div>
     </div>
   );
