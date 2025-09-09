@@ -246,8 +246,11 @@ export const SATELLITE_DATABASE: Record<string, SatelliteInfo> = {};
 
 // Populate database with TLE satellites
 (TLE_DATA as Array<{ name: string; line1: string; line2: string }>)
-  .filter((tle) => tle.name.toLowerCase().includes("starlink"))
-  .slice(800, 950)
+  .filter(
+    (tle) => Math.random() < 0.00085
+    // tle.name.toLowerCase().includes("starlink")
+  )
+  // .slice(800, 950)
   .forEach((tle) => {
     const orbitalData = parseTLE(tle);
     const colors = [
