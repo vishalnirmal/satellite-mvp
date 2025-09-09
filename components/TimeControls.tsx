@@ -7,9 +7,10 @@ interface TimeControlsProps {
   onPause: () => void;
   onPlay: () => void;
   isPlaying: boolean;
+  simulatedTime?: number;
 }
 
-export default function TimeControls({ onTimeChange, onPause, onPlay, isPlaying }: TimeControlsProps) {
+export default function TimeControls({ onTimeChange, onPause, onPlay, isPlaying, simulatedTime }: TimeControlsProps) {
   const [timeMultiplier, setTimeMultiplier] = useState(1);
   const [currentTime, setCurrentTime] = useState(new Date());
 
@@ -58,7 +59,7 @@ export default function TimeControls({ onTimeChange, onPause, onPlay, isPlaying 
           {isPlaying ? '⏸️ Pause' : '▶️ Play'}
         </button>
         <span className="text-xs text-gray-400 font-mono">
-          {currentTime.toLocaleTimeString()}
+          {simulatedTime ? new Date(simulatedTime).toLocaleTimeString() : currentTime.toLocaleTimeString()}
         </span>
       </div>
 
@@ -94,6 +95,14 @@ export default function TimeControls({ onTimeChange, onPause, onPlay, isPlaying 
           <span>Speed:</span>
           <span className="text-blue-400 font-mono">{timeMultiplier}x</span>
         </div>
+        {simulatedTime && (
+          <div className="flex justify-between">
+            <span>Time Diff:</span>
+            <span className="text-yellow-400 font-mono">
+              {((simulatedTime - Date.now()) / 1000).toFixed(1)}s
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

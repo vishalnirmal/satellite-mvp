@@ -14,7 +14,6 @@ import {
   type SatelliteInfo 
 } from '../lib/satelliteData';
 import TimeControls from '../components/TimeControls';
-import ViewControls from '../components/ViewControls';
 
 // Earth component with realistic texture
 function Earth() {
@@ -61,33 +60,44 @@ function Satellite({
   color = "#ff6b6b", 
   name, 
   onClick,
-  isSelected = false 
+  isSelected = false,
+  isHighlighted = false
 }: { 
   position: [number, number, number], 
   color?: string,
   name?: string,
   onClick?: () => void,
-  isSelected?: boolean
+  isSelected?: boolean,
+  isHighlighted?: boolean
 }) {
   const satelliteRef = useRef<THREE.Group>(null);
+  
+  // Determine satellite appearance based on selection state
+  const satelliteColor = isSelected ? "#ffff00" : (isHighlighted ? color : "#666666");
+  const satelliteSize = isSelected ? 0.008 : (isHighlighted ? 0.006 : 0.004);
+  const glowSize = isSelected ? 0.012 : (isHighlighted ? 0.008 : 0.005);
+  const glowOpacity = isSelected ? 0.4 : (isHighlighted ? 0.2 : 0.1);
   
   return (
     <group ref={satelliteRef} position={position} onClick={onClick}>
       <mesh>
-        <sphereGeometry args={[0.02, 16, 16]} />
-        <meshBasicMaterial color={isSelected ? "#ffff00" : color} />
+        <sphereGeometry args={[satelliteSize, 16, 16]} />
+        <meshBasicMaterial color={satelliteColor} />
       </mesh>
-      {/* Glow effect for selected satellite */}
-      {isSelected && (
-        <mesh>
-          <sphereGeometry args={[0.05, 16, 16]} />
-          <meshBasicMaterial color={color} transparent opacity={0.3} />
-        </mesh>
-      )}
-      {name && (
+      {/* Glow effect */}
+      <mesh>
+        <sphereGeometry args={[glowSize, 16, 16]} />
+        <meshBasicMaterial color={satelliteColor} transparent opacity={glowOpacity} />
+      </mesh>
+      {/* Invisible clickable area for better interaction */}
+      <mesh>
+        <sphereGeometry args={[0.02, 16, 16]} />
+        <meshBasicMaterial transparent opacity={0} />
+      </mesh>
+      {name && isSelected && (
         <Text
-          position={[0, 0.05, 0]}
-          fontSize={0.03}
+          position={[0, 0.02, 0]}
+          fontSize={0.012}
           color="white"
           anchorX="center"
           anchorY="middle"
@@ -111,7 +121,9 @@ function OrbitPath({
 }) {
   const points = [];
   const info = getSatelliteInfo(satelliteId);
-  if (!info) return null;
+  if (!info || !info.tleData) return null;
+  
+  const tle = info.tleData;
   
   // Calculate proper orbital radius with scaling
   const earthRadius = 1;
@@ -120,24 +132,53 @@ function OrbitPath({
     altitude / 6371;
   const orbitalRadius = earthRadius + scaledAltitude;
   
-  // Create orbit path with inclination
-  const inclinationRad = (info.inclinationDeg * Math.PI) / 180;
+  // Apply orbital elements from TLE data
+  const inclinationRad = (tle.inclination * Math.PI) / 180;
+  const raanRad = (tle.raan * Math.PI) / 180;
+  const argPerigeeRad = (tle.argPerigee * Math.PI) / 180;
   
+  // Generate orbit path points
   for (let i = 0; i <= 128; i++) {
     const angle = (i / 128) * Math.PI * 2;
-    const x = Math.cos(angle) * orbitalRadius;
-    const y = Math.sin(angle) * orbitalRadius * Math.sin(inclinationRad);
-    const z = Math.sin(angle) * orbitalRadius * Math.cos(inclinationRad);
     
-    points.push(new THREE.Vector3(x, y, z));
+    // Calculate position in orbital plane
+    const x_orbital = Math.cos(angle);
+    const y_orbital = Math.sin(angle);
+    
+    // Rotate by argument of perigee
+    const cosArgP = Math.cos(argPerigeeRad);
+    const sinArgP = Math.sin(argPerigeeRad);
+    const x_perigee = x_orbital * cosArgP - y_orbital * sinArgP;
+    const y_perigee = x_orbital * sinArgP + y_orbital * cosArgP;
+    
+    // Apply inclination
+    const cosInc = Math.cos(inclinationRad);
+    const sinInc = Math.sin(inclinationRad);
+    const x_inclined = x_perigee;
+    const y_inclined = y_perigee * cosInc;
+    const z_inclined = y_perigee * sinInc;
+    
+    // Apply RAAN
+    const cosRAAN = Math.cos(raanRad);
+    const sinRAAN = Math.sin(raanRad);
+    const x_earth = x_inclined * cosRAAN - y_inclined * sinRAAN;
+    const y_earth = x_inclined * sinRAAN + y_inclined * cosRAAN;
+    const z_earth = z_inclined;
+    
+    // Scale to orbital radius
+    points.push(new THREE.Vector3(
+      x_earth * orbitalRadius,
+      y_earth * orbitalRadius,
+      z_earth * orbitalRadius
+    ));
   }
   
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
   
   return (
-    <lineSegments geometry={geometry}>
-      <lineBasicMaterial color={color} transparent opacity={0.4} />
-    </lineSegments>
+    <lineLoop geometry={geometry}>
+      <lineBasicMaterial color={color} transparent opacity={0.1} />
+    </lineLoop>
   );
 }
 
@@ -253,6 +294,29 @@ function BeamProjection({
         </bufferGeometry>
         <lineBasicMaterial color={color} transparent opacity={0.8} />
       </lineSegments>
+      
+      {/* Lines from satellite to hexagon corners and center */}
+      <lineSegments>
+        <bufferGeometry>
+          <bufferAttribute
+            attach="attributes-position"
+            args={[
+              new Float32Array([
+                // Line from satellite to center of coverage area
+                satX, satY, satZ,
+                earthSurfacePoint.x, earthSurfacePoint.y, earthSurfacePoint.z,
+                // Lines from satellite to each hexagon corner
+                ...hexagonPoints.flatMap((point: THREE.Vector3) => [
+                  satX, satY, satZ,
+                  point.x, point.y, point.z
+                ])
+              ]),
+              3
+            ]}
+          />
+        </bufferGeometry>
+        <lineBasicMaterial color={color} transparent opacity={0.6} />
+      </lineSegments>
     </group>
   );
 }
@@ -263,31 +327,47 @@ function Scene({
   onSatelliteSelect,
   timeMultiplier,
   isPlaying,
-  currentView,
   showOrbits,
   showLabels,
-  showBeams
+  showBeams,
+  simulatedTime,
+  setSimulatedTime
 }: { 
   selectedSatellite: string | null,
   onSatelliteSelect: (id: string) => void,
   timeMultiplier: number,
   isPlaying: boolean,
-  currentView: string,
   showOrbits: boolean,
   showLabels: boolean,
-  showBeams: boolean
+  showBeams: boolean,
+  simulatedTime: number,
+  setSimulatedTime: (time: number) => void
 }) {
   const [satellitePositions, setSatellitePositions] = useState<SatellitePosition[]>([]);
-  const [simulatedTime, setSimulatedTime] = useState(Date.now());
+  const simulatedTimeRef = useRef(simulatedTime);
+
+  // Update ref when simulatedTime changes
+  useEffect(() => {
+    simulatedTimeRef.current = simulatedTime;
+  }, [simulatedTime]);
 
   useEffect(() => {
+    let lastUpdateTime = Date.now();
+    
     // Update satellite positions with proper time scaling
     const updatePositions = () => {
+      const now = Date.now();
+      const deltaTime = now - lastUpdateTime;
+      
       if (isPlaying) {
-        setSimulatedTime(prev => prev + (1000 * timeMultiplier));
+        // Advance simulated time by the actual elapsed time multiplied by the time multiplier
+        setSimulatedTime(simulatedTimeRef.current + (deltaTime * timeMultiplier));
       }
-      // Use enhanced position calculation with time multiplier
-      const positions = getSatellitePositions(timeMultiplier);
+      
+      lastUpdateTime = now;
+      
+      // Use enhanced position calculation with current simulated time
+      const positions = getSatellitePositions(timeMultiplier, simulatedTimeRef.current);
       setSatellitePositions(positions);
     };
 
@@ -348,9 +428,10 @@ function Scene({
             <Satellite 
               position={position}
               color={info?.color || '#ff6b6b'}
-              name={showLabels && selectedSatellite === sat.id ? sat.name : undefined}
+              name={sat.name}
               onClick={() => onSatelliteSelect(sat.id)}
               isSelected={selectedSatellite === sat.id}
+              isHighlighted={selectedSatellite !== null && selectedSatellite !== sat.id}
             />
           </group>
         );
@@ -372,122 +453,18 @@ function Loading() {
   );
 }
 
-// Information panel component
-function InfoPanel({ selectedSatellite }: { selectedSatellite: string | null }) {
-  if (!selectedSatellite) {
-    return (
-      <div className="absolute top-4 left-4 glass-panel rounded-lg p-4 text-white max-w-sm">
-        <h3 className="text-lg font-bold mb-2 flex items-center gap-2">
-          <span className="text-blue-400">🛰️</span>
-          Satellite Tracker
-        </h3>
-        <p className="text-sm text-gray-300 mb-3">
-          Click on a satellite to view its details. Use mouse to rotate, zoom, and pan the view.
-        </p>
-        <div className="text-xs text-gray-400 space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="text-green-400">•</span>
-            Real-time satellite positions
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-blue-400">•</span>
-            Interactive 3D visualization
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-purple-400">•</span>
-            Orbital mechanics simulation
-          </div>
-        </div>
-      </div>
-    );
-  }
 
-  const data = getSatelliteInfo(selectedSatellite);
-  
-  if (!data) {
-    return (
-      <div className="absolute top-4 left-4 glass-panel rounded-lg p-4 text-white max-w-sm">
-        <h3 className="text-lg font-bold mb-2 text-red-400">Satellite Not Found</h3>
-        <p className="text-sm text-gray-300">No data available for this satellite.</p>
-      </div>
-    );
-  }
-  
-  return (
-    <div className="absolute top-4 left-4 glass-panel rounded-lg p-4 text-white max-w-sm">
-      <div className="flex items-center gap-2 mb-3">
-        <div 
-          className="w-3 h-3 rounded-full satellite-glow" 
-          style={{ backgroundColor: data.color }}
-        ></div>
-        <h3 className="text-lg font-bold">{data.name}</h3>
-      </div>
-      <div className="space-y-2 text-sm">
-        <div className="flex justify-between">
-          <span className="text-gray-400">Altitude:</span>
-          <span className="text-white font-mono">{data.altitude}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-gray-400">Speed:</span>
-          <span className="text-white font-mono">{data.speed}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-gray-400">Orbital Period:</span>
-          <span className="text-white font-mono">{data.period}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-gray-400">Inclination:</span>
-          <span className="text-white font-mono">{data.inclination}</span>
-        </div>
-      </div>
-      <button 
-        onClick={() => window.location.reload()}
-        className="mt-3 text-xs text-blue-400 hover:text-blue-300 underline transition-colors"
-      >
-        Deselect
-      </button>
-    </div>
-  );
-}
 
-// Controls panel
-function ControlsPanel() {
-  return (
-    <div className="absolute bottom-4 left-4 glass-panel rounded-lg p-4 text-white">
-      <h4 className="text-sm font-bold mb-2 flex items-center gap-2">
-        <span className="text-yellow-400">🎮</span>
-        Controls
-      </h4>
-      <div className="text-xs space-y-1">
-        <div className="flex items-center gap-2">
-          <span className="text-blue-400">🖱️</span>
-          <span>Left click + drag: Rotate</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-green-400">🖱️</span>
-          <span>Right click + drag: Pan</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="text-purple-400">🖱️</span>
-          <span>Scroll: Zoom</span>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export default function SatelliteTracker() {
-  const [selectedSatellite, setSelectedSatellite] = useState<string | null>(null);
   const [timeMultiplier, setTimeMultiplier] = useState(1);
   const [isPlaying, setIsPlaying] = useState(true);
-  const [currentView, setCurrentView] = useState('earth');
-  const [showOrbits, setShowOrbits] = useState(true);
-  const [showLabels, setShowLabels] = useState(false);
-  const [showBeams, setShowBeams] = useState(true);
-
-  const handleSatelliteSelect = (id: string) => {
-    setSelectedSatellite(selectedSatellite === id ? null : id);
-  };
+  const [showOrbits] = useState(true);
+  const [showLabels] = useState(true);
+  const [showBeams] = useState(true);
+  const [selectedSatellite, setSelectedSatellite] = useState<string | null>(null);
+  const [simulatedTime, setSimulatedTime] = useState(Date.now());
+  const controlsRef = useRef<any>(null);
 
   const handleTimeChange = (multiplier: number) => {
     setTimeMultiplier(multiplier);
@@ -501,21 +478,11 @@ export default function SatelliteTracker() {
     setIsPlaying(true);
   };
 
-  const handleViewChange = (view: string) => {
-    setCurrentView(view);
+  const handleSatelliteSelect = (satelliteId: string) => {
+    setSelectedSatellite(satelliteId);
   };
 
-  const handleToggleOrbits = () => {
-    setShowOrbits(!showOrbits);
-  };
 
-  const handleToggleLabels = () => {
-    setShowLabels(!showLabels);
-  };
-
-  const handleToggleBeams = () => {
-    setShowBeams(!showBeams);
-  };
 
   return (
     <div className="w-full h-screen bg-black relative">
@@ -526,63 +493,71 @@ export default function SatelliteTracker() {
             onSatelliteSelect={handleSatelliteSelect}
             timeMultiplier={timeMultiplier}
             isPlaying={isPlaying}
-            currentView={currentView}
             showOrbits={showOrbits}
             showLabels={showLabels}
             showBeams={showBeams}
+            simulatedTime={simulatedTime}
+            setSimulatedTime={setSimulatedTime}
           />
           <OrbitControls 
+            ref={controlsRef}
             enablePan={true}
             enableZoom={true}
             enableRotate={true}
-            minDistance={2}
-            maxDistance={10}
+            minDistance={1.5}
+            maxDistance={50}
             target={[0, 0, 0]}
+            zoomSpeed={1.2}
+            panSpeed={1.0}
+            rotateSpeed={1.0}
           />
         </Suspense>
       </Canvas>
       
-      <InfoPanel selectedSatellite={selectedSatellite} />
-      <ControlsPanel />
       <TimeControls 
         onTimeChange={handleTimeChange}
         onPause={handlePause}
         onPlay={handlePlay}
         isPlaying={isPlaying}
-      />
-      <ViewControls 
-        onViewChange={handleViewChange}
-        currentView={currentView}
-        onToggleOrbits={handleToggleOrbits}
-        showOrbits={showOrbits}
-        onToggleLabels={handleToggleLabels}
-        showLabels={showLabels}
-        onToggleBeams={handleToggleBeams}
-        showBeams={showBeams}
+        simulatedTime={simulatedTime}
       />
       
-      {/* Header */}
-      <div className="absolute top-4 right-4 glass-panel rounded-lg p-4 text-white">
-        <h1 className="text-2xl font-bold flex items-center gap-2">
-          <span className="text-blue-400">🛰️</span>
-          Satellite Tracker
-        </h1>
-        <p className="text-sm text-gray-300">Real-time 3D visualization</p>
-        <div className="mt-2 text-xs text-gray-400 space-y-1">
-          <div className="flex justify-between">
-            <span>Tracking:</span>
-            <span className={selectedSatellite ? 'text-green-400' : 'text-gray-500'}>
-              {selectedSatellite ? getSatelliteInfo(selectedSatellite)?.name : 'None'}
-            </span>
+      {/* Satellite Information Panel */}
+      {selectedSatellite && (
+        <div className="absolute top-4 right-4 bg-black/80 backdrop-blur-sm border border-white/20 rounded-lg p-4 text-white max-w-sm">
+          <div className="flex justify-between items-center mb-3">
+            <h3 className="text-lg font-semibold">Satellite Info</h3>
+            <button 
+              onClick={() => setSelectedSatellite(null)}
+              className="text-white/60 hover:text-white text-xl"
+            >
+              ×
+            </button>
           </div>
-          <div className="flex justify-between">
-            <span>Time:</span>
-            <span className={isPlaying ? 'text-blue-400' : 'text-red-400'}>
-              {isPlaying ? `${timeMultiplier}x` : 'Paused'}
-            </span>
-          </div>
+          {(() => {
+            const info = getSatelliteInfo(selectedSatellite);
+            if (!info) return null;
+            
+            return (
+              <div className="space-y-2 text-sm">
+                <div><span className="text-white/60">Name:</span> {info.name}</div>
+                <div><span className="text-white/60">NORAD ID:</span> {info.id}</div>
+                <div><span className="text-white/60">Altitude:</span> {info.altitude}</div>
+                <div><span className="text-white/60">Speed:</span> {info.speed}</div>
+                <div><span className="text-white/60">Period:</span> {info.period}</div>
+                <div><span className="text-white/60">Inclination:</span> {info.inclination}</div>
+                <div className="flex items-center gap-2 mt-3">
+                  <span className="text-white/60">Color:</span>
+                  <div 
+                    className="w-4 h-4 rounded-full border border-white/20"
+                    style={{ backgroundColor: info.color }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
         </div>
-      </div>
+      )}
     </div>
   );
 }
